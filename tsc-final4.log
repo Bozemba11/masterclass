@@ -1,0 +1,5 @@
+src/components/teacher/SessionCard.tsx(428,1): error TS1005: '}' expected.
+src/components/teacher/TeacherDashboardClient.tsx(90,5): error TS2657: JSX expressions must have one parent element.
+src/components/teacher/TeacherDashboardClient.tsx(294,3): error TS1005: ')' expected.
+src/components/teacher/TeacherDashboardClient.tsx(340,1): error TS1128: Declaration or statement expected.
+src/components/teacher/TeacherDashboardClient.tsx(341,3): error TS1109: Expression expected.

@@ -1,0 +1,12 @@
+src/components/teacher/SessionCard.tsx(200,11): error TS17014: JSX fragment has no corresponding closing tag.
+src/components/teacher/SessionCard.tsx(202,8): error TS17008: JSX element 'Card' has no corresponding closing tag.
+src/components/teacher/SessionCard.tsx(209,10): error TS17008: JSX element 'CardContent' has no corresponding closing tag.
+src/components/teacher/SessionCard.tsx(321,7): error TS1003: Identifier expected.
+src/components/teacher/SessionCard.tsx(412,7): error TS1003: Identifier expected.
+src/components/teacher/SessionCard.tsx(413,4): error TS1005: ':' expected.
+src/components/teacher/SessionCard.tsx(414,1): error TS1381: Unexpected token. Did you mean `{'}'}` or `&rbrace;`?
+src/components/teacher/SessionCard.tsx(420,1): error TS1005: '</' expected.
+src/components/teacher/TeacherDashboardClient.tsx(90,5): error TS2657: JSX expressions must have one parent element.
+src/components/teacher/TeacherDashboardClient.tsx(294,3): error TS1005: ')' expected.
+src/components/teacher/TeacherDashboardClient.tsx(340,1): error TS1128: Declaration or statement expected.
+src/components/teacher/TeacherDashboardClient.tsx(341,3): error TS1109: Expression expected.

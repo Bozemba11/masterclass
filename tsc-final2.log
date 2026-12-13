@@ -1,0 +1,30 @@
+src/app/teacher/dashboard/page.tsx(282,3): error TS1109: Expression expected.
+src/app/teacher/dashboard/page.tsx(283,1): error TS1128: Declaration or statement expected.
+src/app/teacher/dashboard/page.tsx(286,17): error TS1005: ';' expected.
+src/app/teacher/dashboard/page.tsx(287,9): error TS1005: ';' expected.
+src/app/teacher/dashboard/page.tsx(290,14): error TS1005: ';' expected.
+src/app/teacher/dashboard/page.tsx(291,13): error TS1005: ';' expected.
+src/app/teacher/dashboard/page.tsx(292,7): error TS1109: Expression expected.
+src/app/teacher/dashboard/page.tsx(292,8): error TS1128: Declaration or statement expected.
+src/app/teacher/dashboard/page.tsx(293,6): error TS1128: Declaration or statement expected.
+src/app/teacher/dashboard/page.tsx(294,3): error TS1128: Declaration or statement expected.
+src/app/teacher/dashboard/page.tsx(294,5): error TS1434: Unexpected keyword or identifier.
+src/components/teacher/SessionCard.tsx(321,7): error TS1003: Identifier expected.
+src/components/teacher/SessionCard.tsx(412,7): error TS1003: Identifier expected.
+src/components/teacher/SessionCard.tsx(413,4): error TS1005: ':' expected.
+src/components/teacher/SessionCard.tsx(414,1): error TS1381: Unexpected token. Did you mean `{'}'}` or `&rbrace;`?
+src/components/teacher/SessionCard.tsx(416,15): error TS1382: Unexpected token. Did you mean `{'>'}` or `&gt;`?
+src/components/teacher/SessionCard.tsx(419,17): error TS17002: Expected corresponding JSX closing tag for 'CardContent'.
+src/components/teacher/SessionCard.tsx(420,15): error TS17002: Expected corresponding JSX closing tag for 'Card'.
+src/components/teacher/SessionCard.tsx(421,19): error TS1381: Unexpected token. Did you mean `{'}'}` or `&rbrace;`?
+src/components/teacher/SessionCard.tsx(422,11): error TS17015: Expected corresponding closing tag for JSX fragment.
+src/components/teacher/SessionCard.tsx(423,7): error TS1109: Expression expected.
+src/components/teacher/SessionCard.tsx(425,7): error TS1109: Expression expected.
+src/components/teacher/SessionCard.tsx(437,2): error TS1128: Declaration or statement expected.
+src/components/teacher/SessionCard.tsx(437,4): error TS1434: Unexpected keyword or identifier.
+src/components/teacher/SessionCard.tsx(437,20): error TS1128: Declaration or statement expected.
+src/components/teacher/SessionCard.tsx(446,1): error TS1005: '}' expected.
+src/components/teacher/TeacherDashboardClient.tsx(90,5): error TS2657: JSX expressions must have one parent element.
+src/components/teacher/TeacherDashboardClient.tsx(294,3): error TS1005: ')' expected.
+src/components/teacher/TeacherDashboardClient.tsx(340,1): error TS1128: Declaration or statement expected.
+src/components/teacher/TeacherDashboardClient.tsx(341,3): error TS1109: Expression expected.

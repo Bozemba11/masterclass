@@ -1,0 +1,522 @@
+// =============================================================================
+// Masterclass Tanzania Management System — Walking Skeleton schema
+// =============================================================================
+// CONVENTIONS
+//  * Every DateTime is @db.Timestamptz(3). Prisma's default for DateTime is
+//    `timestamp` WITHOUT time zone, which would silently violate the UTC rule.
+//    The only @db.Date is Student.dateOfBirth (a calendar date, not an instant).
+//  * Money is Decimal(14,2). Never Float. Use decimal.js in application code.
+//  * IDs are UUIDs (native `uuid` column type).
+//  * Relations default to onDelete: Restrict — nothing with history is ever
+//    cascade-deleted. Use status / archive flags instead of deleting.
+//  * FINANCIAL TABLES ARE APPEND-ONLY: Invoice, Payment, PaymentAllocation,
+//    LedgerEntry. They have no `updatedAt`. Corrections are made by posting
+//    REVERSAL / ADJUSTMENT ledger entries. Immutability and CHECK constraints
+//    that Prisma cannot express live in prisma/ledger_guards.sql, which must be
+//    appended to the first migration (`prisma migrate dev --create-only`).
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------------------------------
+// ENUMS
+// ----------------------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  FINANCE
+  TEACHER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum StudentStatus {
+  ACTIVE
+  ON_HOLD
+  GRADUATED
+  WITHDRAWN
+}
+
+enum TeacherStatus {
+  ACTIVE
+  ON_LEAVE
+  TERMINATED
+}
+
+enum GuardianRelationship {
+  MOTHER
+  FATHER
+  GUARDIAN
+  SPONSOR
+  OTHER
+}
+
+enum BillingType {
+  DAILY // billed per completed session; `rate` = price per session
+  MONTHLY // flat monthly fee; `rate` = price per month
+}
+
+enum ArrangementStatus {
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum Recurrence {
+  ONCE
+  WEEKLY
+}
+
+// Legal transitions are enforced in src/domain/sessions/session-state-machine.ts
+enum SessionStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED // terminal; a replacement session points back via rescheduledFromId
+}
+
+enum LedgerEntryType {
+  INVOICE // DEBIT  — student owes more
+  PAYMENT // CREDIT — student owes less
+  REVERSAL // opposite direction of the entry it reverses
+  ADJUSTMENT // manual correction (requires a memo)
+}
+
+enum LedgerDirection {
+  DEBIT // increases what the student owes
+  CREDIT // decreases what the student owes
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  BANK_TRANSFER
+  CARD
+  OTHER
+}
+
+enum AuditCategory {
+  STATE_CHANGE
+  FINANCIAL
+}
+
+// ----------------------------------------------------------------------------
+// IDENTITY & ACCESS
+// ----------------------------------------------------------------------------
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  passwordHash String
+  fullName     String
+  role         UserRole
+  status       UserStatus @default(ACTIVE)
+  lastLoginAt  DateTime?  @db.Timestamptz(3)
+  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
+
+  teacherProfile       Teacher?
+  invoicesCreated      Invoice[]     @relation("InvoiceCreatedBy")
+  paymentsRecorded     Payment[]     @relation("PaymentRecordedBy")
+  ledgerEntriesCreated LedgerEntry[] @relation("LedgerEntryCreatedBy")
+  auditLogs            AuditLog[]
+
+  @@index([role, status])
+  @@map("users")
+}
+
+// ----------------------------------------------------------------------------
+// PEOPLE
+// ----------------------------------------------------------------------------
+
+model Student {
+  id            String        @id @default(uuid()) @db.Uuid
+  studentNumber String        @unique
+  firstName     String
+  lastName      String
+  dateOfBirth   DateTime?     @db.Date
+  status        StudentStatus @default(ACTIVE)
+  notes         String?
+  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
+
+  guardians     StudentGuardian[]
+  arrangements  TuitionArrangement[]
+  invoices      Invoice[]
+  payments      Payment[]
+  ledgerEntries LedgerEntry[]
+
+  @@index([lastName, firstName])
+  @@index([status])
+  @@map("students")
+}
+
+model Guardian {
+  id        String   @id @default(uuid()) @db.Uuid
+  fullName  String
+  phone     String
+  altPhone  String?
+  email     String?
+  address   String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  students StudentGuardian[]
+  invoices Invoice[]
+  payments Payment[]
+
+  @@index([phone])
+  @@map("guardians")
+}
+
+/// M:N Student <-> Guardian. "At most one primary payer per student" is a
+/// partial unique index in ledger_guards.sql.
+model StudentGuardian {
+  studentId      String               @db.Uuid
+  guardianId     String               @db.Uuid
+  relationship   GuardianRelationship
+  isPrimaryPayer Boolean              @default(false)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+
+  student  Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  guardian Guardian @relation(fields: [guardianId], references: [id], onDelete: Restrict)
+
+  @@id([studentId, guardianId])
+  @@index([guardianId])
+  @@map("student_guardians")
+}
+
+model Teacher {
+  id           String        @id @default(uuid()) @db.Uuid
+  userId       String        @unique @db.Uuid
+  employeeCode String        @unique
+  phone        String?
+  status       TeacherStatus @default(ACTIVE)
+  hiredAt      DateTime?     @db.Timestamptz(3)
+  createdAt    DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @db.Timestamptz(3)
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subjects     TeacherSubject[]
+  arrangements TuitionArrangement[]
+  sessions     TeachingSession[]
+
+  @@index([status])
+  @@map("teachers")
+}
+
+// ----------------------------------------------------------------------------
+// ACADEMIC CATALOGUE
+// ----------------------------------------------------------------------------
+
+model Curriculum {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique // e.g. "NECTA", "IGCSE"
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  subjects CurriculumSubject[]
+
+  @@map("curricula")
+}
+
+model Subject {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  curricula CurriculumSubject[]
+  teachers  TeacherSubject[]
+
+  @@map("subjects")
+}
+
+/// Which subjects a curriculum offers. TuitionArrangement has a COMPOSITE FK to
+/// this table, so it is impossible to create an arrangement for a
+/// subject that is not part of the chosen curriculum.
+model CurriculumSubject {
+  curriculumId String @db.Uuid
+  subjectId    String @db.Uuid
+
+  curriculum   Curriculum           @relation(fields: [curriculumId], references: [id], onDelete: Restrict)
+  subject      Subject              @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  arrangements TuitionArrangement[]
+
+  @@id([curriculumId, subjectId])
+  @@index([subjectId])
+  @@map("curriculum_subjects")
+}
+
+/// Subjects a teacher is qualified to teach.
+model TeacherSubject {
+  teacherId String @db.Uuid
+  subjectId String @db.Uuid
+
+  teacher Teacher @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  subject Subject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+
+  @@id([teacherId, subjectId])
+  @@index([subjectId])
+  @@map("teacher_subjects")
+}
+
+// ----------------------------------------------------------------------------
+// TUITION & SCHEDULING
+// ----------------------------------------------------------------------------
+
+model TuitionArrangement {
+  id           String            @id @default(uuid()) @db.Uuid
+  studentId    String            @db.Uuid
+  teacherId    String            @db.Uuid
+  curriculumId String            @db.Uuid
+  subjectId    String            @db.Uuid
+  billingType  BillingType
+  rate         Decimal           @db.Decimal(14, 2)
+  currency     String            @default("TZS") @db.Char(3)
+  startsAt     DateTime          @db.Timestamptz(3)
+  endsAt       DateTime?         @db.Timestamptz(3)
+  status       ArrangementStatus @default(ACTIVE)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @db.Timestamptz(3)
+
+  student           Student           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  teacher           Teacher           @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  curriculumSubject CurriculumSubject @relation(fields: [curriculumId, subjectId], references: [curriculumId, subjectId], onDelete: Restrict)
+
+  schedules LessonSchedule[]
+  sessions  TeachingSession[]
+  invoices  Invoice[]
+
+  @@index([studentId, status])
+  @@index([teacherId, status])
+  @@index([curriculumId, subjectId])
+  @@map("tuition_arrangements")
+}
+
+/// A recurring (or one-off) slot template. Stored in UTC.
+/// `firstStartsAt` is the first occurrence; WEEKLY repeats at +7 days in UTC.
+/// This is exact for Africa/Dar_es_Salaam ONLY because EAT has no DST. If other
+/// time zones are ever supported, add an IANA `timezone` column and
+/// materialise occurrences in that zone.
+model LessonSchedule {
+  id              String     @id @default(uuid()) @db.Uuid
+  arrangementId   String     @db.Uuid
+  recurrence      Recurrence
+  firstStartsAt   DateTime   @db.Timestamptz(3)
+  durationMinutes Int
+  recurUntil      DateTime?  @db.Timestamptz(3)
+  isActive        Boolean    @default(true)
+  createdAt       DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @db.Timestamptz(3)
+
+  arrangement TuitionArrangement @relation(fields: [arrangementId], references: [id], onDelete: Restrict)
+  sessions    TeachingSession[]
+
+  @@index([arrangementId, isActive])
+  @@map("lesson_schedules")
+}
+
+/// One concrete lesson. `status` may ONLY be changed through
+/// executeSessionTransition() — never via a bare prisma.update().
+model TeachingSession {
+  id            String        @id @default(uuid()) @db.Uuid
+  arrangementId String        @db.Uuid
+  scheduleId    String?       @db.Uuid
+  teacherId     String        @db.Uuid // may differ from the arrangement's teacher (substitution)
+  scheduledStart DateTime     @db.Timestamptz(3)
+  scheduledEnd   DateTime     @db.Timestamptz(3)
+  status        SessionStatus @default(SCHEDULED)
+
+  /// Optimistic-lock counter, bumped on every status change.
+  version Int @default(1)
+
+  completedAt        DateTime? @db.Timestamptz(3)
+  cancelledAt        DateTime? @db.Timestamptz(3)
+  cancellationReason String?
+  rescheduledAt      DateTime? @db.Timestamptz(3)
+
+  /// Set on the REPLACEMENT session; points to the original (RESCHEDULED) one.
+  /// @unique => an original can be replaced at most once.
+  rescheduledFromId String? @unique @db.Uuid
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  arrangement     TuitionArrangement @relation(fields: [arrangementId], references: [id], onDelete: Restrict)
+  schedule        LessonSchedule?    @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  teacher         Teacher            @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  rescheduledFrom TeachingSession?   @relation("SessionReschedule", fields: [rescheduledFromId], references: [id], onDelete: Restrict)
+  rescheduledTo   TeachingSession?   @relation("SessionReschedule")
+
+  // Prevents the schedule materialiser from creating the same slot twice.
+  @@unique([scheduleId, scheduledStart])
+  @@index([teacherId, scheduledStart])
+  @@index([arrangementId, scheduledStart])
+  @@index([status, scheduledStart])
+  @@map("teaching_sessions")
+}
+
+// ----------------------------------------------------------------------------
+// FINANCE — APPEND-ONLY LEDGER
+// There is deliberately NO balance column anywhere. Balance = SUM(ledger).
+// ----------------------------------------------------------------------------
+
+model Invoice {
+  id                 String    @id @default(uuid()) @db.Uuid
+  invoiceNumber      String    @unique
+  studentId          String    @db.Uuid
+  billedToGuardianId String?   @db.Uuid
+  arrangementId      String?   @db.Uuid
+  description        String
+  periodStart        DateTime? @db.Timestamptz(3)
+  periodEnd          DateTime? @db.Timestamptz(3)
+  totalAmount        Decimal   @db.Decimal(14, 2)
+  currency           String    @default("TZS") @db.Char(3)
+  issuedAt           DateTime  @default(now()) @db.Timestamptz(3)
+  dueAt              DateTime  @db.Timestamptz(3)
+  /// Client-supplied key so a retried request cannot issue a duplicate invoice.
+  idempotencyKey     String?   @unique
+  createdById        String    @db.Uuid
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+
+  student          Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  billedToGuardian Guardian?           @relation(fields: [billedToGuardianId], references: [id], onDelete: Restrict)
+  arrangement      TuitionArrangement? @relation(fields: [arrangementId], references: [id], onDelete: Restrict)
+  createdBy        User                @relation("InvoiceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  ledgerEntries LedgerEntry[]
+  allocations   PaymentAllocation[]
+
+  @@index([studentId, issuedAt])
+  @@index([arrangementId])
+  @@index([dueAt])
+  @@map("invoices")
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  receiptNumber     String        @unique
+  studentId         String        @db.Uuid
+  paidByGuardianId  String?       @db.Uuid
+  amount            Decimal       @db.Decimal(14, 2)
+  currency          String        @default("TZS") @db.Char(3)
+  method            PaymentMethod
+  /// e.g. M-Pesa / bank transaction id. (method, externalReference) is unique
+  /// so the same mobile-money receipt cannot be recorded twice.
+  externalReference String?
+  receivedAt        DateTime      @db.Timestamptz(3)
+  notes             String?
+  idempotencyKey    String?       @unique
+  recordedById      String        @db.Uuid
+  createdAt         DateTime      @default(now()) @db.Timestamptz(3)
+
+  student        Student  @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  paidByGuardian Guardian? @relation(fields: [paidByGuardianId], references: [id], onDelete: Restrict)
+  recordedBy     User     @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+
+  ledgerEntries LedgerEntry[]
+  allocations   PaymentAllocation[]
+
+  @@unique([method, externalReference])
+  @@index([studentId, receivedAt])
+  @@map("payments")
+}
+
+/// Which payment covers which invoice (append-only). Lets you derive per-invoice
+/// "paid / partially paid" without ever mutating an invoice.
+/// Σ(allocations per payment) <= payment.amount is enforced in the service layer.
+model PaymentAllocation {
+  id        String   @id @default(uuid()) @db.Uuid
+  paymentId String   @db.Uuid
+  invoiceId String   @db.Uuid
+  amount    Decimal  @db.Decimal(14, 2)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([invoiceId])
+  @@map("payment_allocations")
+}
+
+/// The single source of truth for money. `amount` is ALWAYS positive; the sign
+/// comes from `direction`. Corrections are new rows, never edits.
+///   INVOICE  -> DEBIT  (links invoiceId)
+///   PAYMENT  -> CREDIT (links paymentId)
+///   REVERSAL -> opposite direction of the entry named in reversesEntryId
+///   ADJUSTMENT -> either direction, memo required
+model LedgerEntry {
+  id              String          @id @default(uuid()) @db.Uuid
+  /// Monotonic ordering for statements (BigInt: convert before JSON-serialising).
+  sequence        BigInt          @unique @default(autoincrement())
+  studentId       String          @db.Uuid
+  entryType       LedgerEntryType
+  direction       LedgerDirection
+  amount          Decimal         @db.Decimal(14, 2)
+  currency        String          @default("TZS") @db.Char(3)
+  /// When the money event takes effect (drives "balance as of" queries).
+  effectiveAt     DateTime        @db.Timestamptz(3)
+  invoiceId       String?         @db.Uuid
+  paymentId       String?         @db.Uuid
+  /// @unique => an entry can be reversed at most once.
+  reversesEntryId String?         @unique @db.Uuid
+  memo            String?
+  createdById     String          @db.Uuid
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+
+  student       Student      @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  invoice       Invoice?     @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  payment       Payment?     @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  createdBy     User         @relation("LedgerEntryCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  reversesEntry LedgerEntry? @relation("LedgerReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversedBy    LedgerEntry? @relation("LedgerReversal")
+
+  @@index([studentId, currency, effectiveAt])
+  @@index([invoiceId])
+  @@index([paymentId])
+  @@map("ledger_entries")
+}
+
+// ----------------------------------------------------------------------------
+// AUDIT (application-level; written in the SAME transaction as the change)
+// ----------------------------------------------------------------------------
+
+model AuditLog {
+  id         String        @id @default(uuid()) @db.Uuid
+  category   AuditCategory
+  action     String // e.g. "SESSION.COMPLETE", "PAYMENT.RECORDED"
+  entityType String // e.g. "TeachingSession"
+  entityId   String        @db.Uuid
+  actorId    String?       @db.Uuid // null = system job
+  actorRole  UserRole?
+  before     Json?
+  after      Json?
+  metadata   Json?
+  requestId  String?
+  occurredAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, occurredAt])
+  @@index([actorId, occurredAt])
+  @@index([category, occurredAt])
+  @@map("audit_logs")
+}
