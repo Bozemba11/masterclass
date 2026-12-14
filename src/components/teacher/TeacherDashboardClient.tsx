@@ -77,6 +77,15 @@ export function TeacherDashboardClient({ data }: TeacherDashboardClientProps) {
           : 'bg-slate-100 text-slate-600',
     },
     {
+      id: 'upcoming-7-days',
+      label: 'Upcoming (7 Days)',
+      value: data.stats.upcomingNext7Days,
+      sublabel: 'Scheduled after today',
+      icon: Sparkles,
+      accentClass: 'bg-violet-50 text-violet-700',
+    },
+  ];
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -118,8 +127,6 @@ export function TeacherDashboardClient({ data }: TeacherDashboardClientProps) {
             <p>{data.dataNotice}</p>
           </div>
         ) : null}
-      </div>
-    </div>
 
     <section aria-label="Quick statistics" className="mt-6">
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -233,6 +240,19 @@ export function TeacherDashboardClient({ data }: TeacherDashboardClientProps) {
               </p>
             </CardContent>
           </Card>
+        ) : (
+          <div className="space-y-3">
+            {data.upcomingSessions.map((session) => (
+              <SessionCard
+                key={session.id}
+                session={session}
+                showDate
+                onNotify={pushToast}
+              />
+            ))}
+          </div>
+        )}
+      </section>
     </main>
 
     <section
@@ -314,8 +334,8 @@ export function TeacherDashboardClient({ data }: TeacherDashboardClientProps) {
         </button>
       </div>
     ))}
-  </div>
-</div>
+      </div>
+    </div>
   );
 }
 

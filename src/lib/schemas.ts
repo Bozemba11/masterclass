@@ -149,3 +149,62 @@ export const RecordPaymentSchema = z
     }
   });
 export type RecordPaymentInput = z.infer<typeof RecordPaymentSchema>;
+
+// ---------------------------------------------------------------------------
+// 3. Admin Session Creation Schema
+// ---------------------------------------------------------------------------
+
+export const createSessionSchema = z
+  .object({
+    studentId: z.string().uuid('Please select a valid student.'),
+    teacherId: z.string().uuid('Please select a valid teacher.'),
+    arrangementId: z.string().uuid('Please select a valid tuition arrangement.'),
+    scheduledStart: z
+      .string()
+      .trim()
+      .datetime({
+        offset: true,
+        message:
+          'Start time must be an ISO 8601 timestamp with timezone offset (e.g. +03:00 or Z).',
+      }),
+    scheduledEnd: z
+      .string()
+      .trim()
+      .datetime({
+        offset: true,
+        message:
+          'End time must be an ISO 8601 timestamp with timezone offset (e.g. +03:00 or Z).',
+      }),
+  })
+  .superRefine((data, ctx) => {
+    const start = new Date(data.scheduledStart);
+    const end = new Date(data.scheduledEnd);
+
+    if (Number.isNaN(start.getTime())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scheduledStart'],
+        message: 'Invalid start timestamp.',
+      });
+      return;
+    }
+
+    if (Number.isNaN(end.getTime())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scheduledEnd'],
+        message: 'Invalid end timestamp.',
+      });
+      return;
+    }
+
+    if (end.getTime() <= start.getTime()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['scheduledEnd'],
+        message: 'End time must be strictly after start time.',
+      });
+    }
+  });
+export type CreateSessionInput = z.infer<typeof createSessionSchema>;
+

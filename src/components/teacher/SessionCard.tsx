@@ -84,6 +84,15 @@ export function SessionCard({
   const [isCancelOpen, setIsCancelOpen] = useState(false);
   const [isTransitionPending, startTransition] = useTransition();
 
+  const [completeState, completeFormAction, isCompleting] = useActionState(
+    completeSessionAction,
+    INITIAL_ACTION_STATE,
+  );
+  const [cancelState, cancelFormAction, isCancelling] = useActionState(
+    cancelSessionAction,
+    INITIAL_ACTION_STATE,
+  );
+
   const confirmedState = React.useMemo<OptimisticSessionState>(() => {
     if (completeState?.success) {
       return {
@@ -168,6 +177,13 @@ export function SessionCard({
         title: 'Could not cancel session',
         description: cancelState.error,
       });
+    }
+  }, [cancelState, onNotify, reset, session.studentName, session.subjectName]);
+
+  const isScheduled = optimisticState.status === 'SCHEDULED';
+  const isBusy = isCompleting || isCancelling || isTransitionPending;
+  const badgeMeta = STATUS_BADGE_META[optimisticState.status];
+
   const timeRange = formatEatTimeRange(
     session.scheduledStartIso,
     session.scheduledEndIso,

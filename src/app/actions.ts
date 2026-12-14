@@ -8,6 +8,7 @@ import {
   CancelSessionSchema,
   CompleteOrCancelSessionSchema,
   CompleteSessionSchema,
+  createSessionSchema,
   RecordPaymentSchema,
 } from '../lib/schemas';
 import {
@@ -62,6 +63,14 @@ export interface RecordPaymentData {
     readonly outstanding: string;
     readonly status: BalanceStatus;
   };
+}
+
+export interface CreateSessionData {
+  readonly sessionId: string;
+  readonly status: SessionStatus;
+  readonly version: number;
+  readonly scheduledStart: string;
+  readonly scheduledEnd: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +472,262 @@ export async function recordStudentPaymentAction(
     return {
       success: false,
       error: 'Unable to record payment due to an unexpected server error.',
+      code: 'INTERNAL_ERROR',
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Admin Session Creation Server Action (with Overlap Conflict Detection)
+// ---------------------------------------------------------------------------
+
+class SessionSchedulingError extends Error {
+  public constructor(
+    public readonly code: string,
+    message: string,
+    public readonly fieldErrors?: FieldErrors,
+  ) {
+    super(message);
+    this.name = 'SessionSchedulingError';
+  }
+}
+
+export async function createTeachingSessionAction(
+  formData: FormData,
+): Promise<ActionResult<CreateSessionData>> {
+  const rawInput = {
+    studentId: getFormString(formData, 'studentId'),
+    teacherId: getFormString(formData, 'teacherId'),
+    arrangementId: getFormString(formData, 'arrangementId'),
+    scheduledStart: getFormString(formData, 'scheduledStart'),
+    scheduledEnd: getFormString(formData, 'scheduledEnd'),
+  };
+
+  const parsed = createSessionSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: 'Validation failed. Please review the highlighted fields.',
+      fieldErrors: parsed.error.flatten().fieldErrors,
+      code: 'VALIDATION_ERROR',
+    };
+  }
+
+  let actor: AuthenticatedActor;
+  try {
+    actor = await getAuthenticatedActor();
+  } catch (error) {
+    console.error('[createTeachingSessionAction] Auth extraction failed:', error);
+    return {
+      success: false,
+      error: 'Authentication required.',
+      code: 'UNAUTHENTICATED',
+    };
+  }
+
+  if (actor.role !== 'ADMIN') {
+    return {
+      success: false,
+      error: `Role ${actor.role} is not permitted to schedule new sessions.`,
+      code: 'FORBIDDEN',
+    };
+  }
+
+  const scheduledStartUtc = new Date(parsed.data.scheduledStart);
+  const scheduledEndUtc = new Date(parsed.data.scheduledEnd);
+  const now = new Date();
+
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const [arrangement, teacher] = await Promise.all([
+        tx.tuitionArrangement.findUnique({
+          where: { id: parsed.data.arrangementId },
+          select: {
+            id: true,
+            studentId: true,
+            status: true,
+          },
+        }),
+        tx.teacher.findUnique({
+          where: { id: parsed.data.teacherId },
+          select: {
+            id: true,
+            status: true,
+          },
+        }),
+      ]);
+
+      if (arrangement === null) {
+        throw new SessionSchedulingError(
+          'ARRANGEMENT_NOT_FOUND',
+          'Selected tuition arrangement was not found.',
+          { arrangementId: ['Tuition arrangement does not exist.'] },
+        );
+      }
+
+      if (arrangement.studentId !== parsed.data.studentId) {
+        throw new SessionSchedulingError(
+          'ARRANGEMENT_MISMATCH',
+          'Selected tuition arrangement does not belong to the chosen student.',
+          { arrangementId: ['Arrangement does not belong to the selected student.'] },
+        );
+      }
+
+      if (arrangement.status !== 'ACTIVE') {
+        throw new SessionSchedulingError(
+          'ARRANGEMENT_INACTIVE',
+          `Cannot schedule a session on an ${arrangement.status} arrangement.`,
+          { arrangementId: ['Only ACTIVE arrangements can be scheduled.'] },
+        );
+      }
+
+      if (teacher === null) {
+        throw new SessionSchedulingError(
+          'TEACHER_NOT_FOUND',
+          'Selected teacher was not found.',
+          { teacherId: ['Teacher does not exist.'] },
+        );
+      }
+
+      if (teacher.status !== 'ACTIVE') {
+        throw new SessionSchedulingError(
+          'TEACHER_INACTIVE',
+          `Selected teacher is currently ${teacher.status} and cannot be booked.`,
+          { teacherId: ['Only ACTIVE teachers can be assigned to sessions.'] },
+        );
+      }
+
+      // Overlap math: (StartA < EndB) AND (EndA > StartB)
+      const conflictingSession = await tx.teachingSession.findFirst({
+        where: {
+          status: { in: ['SCHEDULED', 'COMPLETED'] },
+          AND: [
+            { scheduledStart: { lt: scheduledEndUtc } },
+            { scheduledEnd: { gt: scheduledStartUtc } },
+          ],
+          OR: [
+            { teacherId: parsed.data.teacherId },
+            { arrangement: { studentId: parsed.data.studentId } },
+          ],
+        },
+        select: {
+          id: true,
+          teacherId: true,
+          arrangement: {
+            select: {
+              studentId: true,
+            },
+          },
+        },
+      });
+
+      if (conflictingSession !== null) {
+        const hasTeacherConflict =
+          conflictingSession.teacherId === parsed.data.teacherId;
+        const hasStudentConflict =
+          conflictingSession.arrangement.studentId === parsed.data.studentId;
+
+        if (hasTeacherConflict && hasStudentConflict) {
+          throw new SessionSchedulingError(
+            'SCHEDULING_CONFLICT',
+            'Both the selected teacher and student already have an overlapping session at this time.',
+            {
+              teacherId: ['Teacher is already booked at this time.'],
+              studentId: ['Student already has a session at this time.'],
+            },
+          );
+        }
+
+        if (hasTeacherConflict) {
+          throw new SessionSchedulingError(
+            'TEACHER_CONFLICT',
+            'Teacher is already booked at this time.',
+            { teacherId: ['Teacher is already booked at this time.'] },
+          );
+        }
+
+        throw new SessionSchedulingError(
+          'STUDENT_CONFLICT',
+          'Student is already booked at this time.',
+          { studentId: ['Student is already booked at this time.'] },
+        );
+      }
+
+      const session = await tx.teachingSession.create({
+        data: {
+          arrangementId: parsed.data.arrangementId,
+          teacherId: parsed.data.teacherId,
+          scheduledStart: scheduledStartUtc,
+          scheduledEnd: scheduledEndUtc,
+          status: 'SCHEDULED',
+        },
+      });
+
+      const afterPayload: Prisma.InputJsonObject = {
+        status: session.status,
+        version: session.version,
+        arrangementId: session.arrangementId,
+        teacherId: session.teacherId,
+        scheduledStart: session.scheduledStart.toISOString(),
+        scheduledEnd: session.scheduledEnd.toISOString(),
+      };
+
+      const metadataPayload: Prisma.InputJsonObject = {
+        studentId: parsed.data.studentId,
+      };
+
+      await tx.auditLog.create({
+        data: {
+          category: 'STATE_CHANGE',
+          action: 'SESSION.CREATED',
+          entityType: 'TeachingSession',
+          entityId: session.id,
+          actorId: actor.id,
+          actorRole: actor.role,
+          after: afterPayload,
+          metadata: metadataPayload,
+          occurredAt: now,
+        },
+      });
+
+      return session;
+    });
+
+    revalidatePath('/admin/scheduling');
+    revalidatePath('/teacher/dashboard');
+
+    return {
+      success: true,
+      data: {
+        sessionId: created.id,
+        status: created.status,
+        version: created.version,
+        scheduledStart: created.scheduledStart.toISOString(),
+        scheduledEnd: created.scheduledEnd.toISOString(),
+      },
+    };
+  } catch (error) {
+    if (error instanceof SessionSchedulingError) {
+      return {
+        success: false,
+        error: error.message,
+        fieldErrors: error.fieldErrors,
+        code: error.code,
+      };
+    }
+
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+      return {
+        success: false,
+        error: 'Invalid student, teacher, or arrangement reference.',
+        code: 'INVALID_REFERENCE',
+      };
+    }
+
+    console.error('[createTeachingSessionAction] Unexpected error:', error);
+    return {
+      success: false,
+      error: 'Unable to schedule session due to an unexpected server error.',
       code: 'INTERNAL_ERROR',
     };
   }
